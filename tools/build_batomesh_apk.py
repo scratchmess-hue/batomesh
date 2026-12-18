@@ -18,8 +18,8 @@ TC_DEPS = TOOLCHAIN / "omni_deps"
 EXTRA_DEPS = ROOT / ".extra_deps"
 AAPT2_BIN = "/data/data/com.vscodroid/pc/usr/bin/aapt2"
 BUILD_DIR = ROOT / ".local_build"
-VERSION_CODE = "5"
-VERSION_NAME = "1.0.4"
+VERSION_CODE = "6"
+VERSION_NAME = "1.0.5"
 
 
 def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
@@ -264,31 +264,20 @@ def build_apk() -> Path:
     # 2. Compile & link resources with aapt2 + generate androidx R.java
     print("[2/6] Compiling Android resources & Manifest with aapt2...", flush=True)
     required_dep_names = [
-        "activity-compose.jar",
-        "androidx-activity.jar",
         "androidx-core.jar",
-        "androidx-fragment.jar",
         "annotation.jar",
-        "compose-animation-core.jar",
-        "compose-animation.jar",
-        "compose-foundation-layout.jar",
-        "compose-foundation.jar",
-        "compose-material3.jar",
-        "compose-runtime-saveable.jar",
-        "compose-runtime.jar",
-        "compose-ui-geometry.jar",
-        "compose-ui-graphics.jar",
-        "compose-ui-text.jar",
-        "compose-ui-unit.jar",
-        "compose-ui.jar",
-        "lifecycle-common.jar",
-        "lifecycle-runtime.jar",
-        "lifecycle-viewmodel.jar",
         "listenablefuture.jar",
-        "savedstate.jar",
     ]
     omni_jars = [TC_DEPS / n for n in required_dep_names if (TC_DEPS / n).exists()]
-    extra_jars = sorted(EXTRA_DEPS.glob("*.jar")) if EXTRA_DEPS.exists() else []
+    extra_jars = [
+        EXTRA_DEPS / n for n in (
+            "collection-jvm-1.6.0.jar",
+            "concurrent-futures-1.2.0.jar",
+            "kotlinx-coroutines-android-1.10.1.jar",
+            "annotation-experimental-1.4.1.jar",
+            "tracing-1.2.0.jar",
+        ) if (EXTRA_DEPS / n).exists()
+    ]
     by_pkg = collect_androidx_r_refs(omni_jars + extra_jars)
     write_androidx_res_xml(by_pkg, ROOT / "app/src/main/res/values")
 
@@ -340,14 +329,23 @@ def build_apk() -> Path:
         *[str(j) for j in dep_jars],
         *[str(j) for j in extra_jars],
     ]
-    kt_sources = [str(p) for p in (ROOT / "app/src/main/kotlin").rglob("*.kt")]
+    kt_sources = [
+        str(ROOT / "app/src/main/kotlin/np/org/batomesh/BatoMeshApp.kt"),
+        str(ROOT / "app/src/main/kotlin/np/org/batomesh/MainActivity.kt"),
+        str(ROOT / "app/src/main/kotlin/np/org/batomesh/CrashActivity.kt"),
+        str(ROOT / "app/src/main/kotlin/np/org/batomesh/ui/BatoStrings.kt"),
+        *[str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/protocol").glob("*.kt")],
+        *[str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/crypto").glob("*.kt")],
+        *[str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/data").glob("*.kt")],
+        *[str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/transport").glob("*.kt")],
+        *[str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/service").glob("*.kt")],
+    ]
     app_jar = BUILD_DIR / "batomesh-app.jar"
     subprocess.run(
         [
             "java", "-Xmx1536m", "-cp", compiler_cp,
             "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-no-stdlib", "-no-reflect", "-jvm-target", "17",
-            f"-Xplugin={TC_KOTLIN / 'kotlin-compose-plugin.jar'}",
             "-classpath", ":".join(runtime_cp),
             "-d", str(app_jar),
             *kt_sources,
@@ -364,7 +362,6 @@ def build_apk() -> Path:
         str(r_jar),
         str(TC_KOTLIN / "kotlin-stdlib.jar"),
         str(TC_KOTLIN / "kotlinx-coroutines-core.jar"),
-        str(TC_KOTLIN / "kotlinx-serialization-core.jar"),
         *[str(j) for j in omni_jars],
         *[str(j) for j in extra_jars],
     ]
@@ -466,9 +463,12 @@ def build_apk() -> Path:
     )
     print("     ", res.stdout.strip(), flush=True)
     shutil.copy2(debug_apk, release_apk)
-    dl = Path("/sdcard/Download")
-    if dl.is_dir():
-        shutil.copy2(debug_apk, dl / f"BatoMesh-v{VERSION_NAME}.apk")
+    dl_dest = Path("/sdcard/Download") / f"BatoMesh-v{VERSION_NAME}.apk"
+    try:
+        shutil.copy2(debug_apk, dl_dest)
+        print(f"Copied to {dl_dest}", flush=True)
+    except Exception as e:
+        print(f"Download copy skipped: {e}", flush=True)
     print(f"SUCCESS: {debug_apk} ({debug_apk.stat().st_size / 1024:.1f} KB)", flush=True)
     return debug_apk
 
