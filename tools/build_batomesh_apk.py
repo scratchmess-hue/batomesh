@@ -18,8 +18,8 @@ TC_DEPS = TOOLCHAIN / "omni_deps"
 EXTRA_DEPS = ROOT / ".extra_deps"
 AAPT2_BIN = "/data/data/com.vscodroid/pc/usr/bin/aapt2"
 BUILD_DIR = ROOT / ".local_build"
-VERSION_CODE = "3"
-VERSION_NAME = "1.0.2"
+VERSION_CODE = "4"
+VERSION_NAME = "1.0.3"
 
 
 def _png_chunk(ctype: bytes, payload: bytes) -> bytes:

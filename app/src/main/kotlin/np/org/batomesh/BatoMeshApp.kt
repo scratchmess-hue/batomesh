@@ -1,10 +1,12 @@
 package np.org.batomesh
 
 import android.app.Application
+import android.content.Intent
 import np.org.batomesh.data.BatoDatabase
 import np.org.batomesh.data.PacketRepository
 import np.org.batomesh.transport.MeshTransportManager
 import java.io.File
+import kotlin.system.exitProcess
 
 class BatoMeshApp : Application() {
     lateinit var database: BatoDatabase
@@ -16,13 +18,18 @@ class BatoMeshApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+            val trace = throwable.stackTraceToString()
+            runCatching { File(filesDir, "last_crash.txt").writeText(trace) }
             runCatching {
-                val trace = throwable.stackTraceToString()
-                File(filesDir, "last_crash.txt").writeText(trace)
+                startActivity(
+                    Intent(this, CrashActivity::class.java).apply {
+                        putExtra("trace", trace)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    }
+                )
             }
-            prevHandler?.uncaughtException(thread, throwable)
+            exitProcess(1)
         }
         database = BatoDatabase(this)
         repository = PacketRepository(database)
