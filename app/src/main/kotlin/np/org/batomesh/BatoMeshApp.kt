@@ -28,6 +28,7 @@ class BatoMeshApp : Application() {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                     }
                 )
+                Thread.sleep(400)
             }
             exitProcess(1)
         }

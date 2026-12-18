@@ -18,8 +18,8 @@ TC_DEPS = TOOLCHAIN / "omni_deps"
 EXTRA_DEPS = ROOT / ".extra_deps"
 AAPT2_BIN = "/data/data/com.vscodroid/pc/usr/bin/aapt2"
 BUILD_DIR = ROOT / ".local_build"
-VERSION_CODE = "4"
-VERSION_NAME = "1.0.3"
+VERSION_CODE = "5"
+VERSION_NAME = "1.0.4"
 
 
 def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
@@ -364,6 +364,7 @@ def build_apk() -> Path:
         str(r_jar),
         str(TC_KOTLIN / "kotlin-stdlib.jar"),
         str(TC_KOTLIN / "kotlinx-coroutines-core.jar"),
+        str(TC_KOTLIN / "kotlinx-serialization-core.jar"),
         *[str(j) for j in omni_jars],
         *[str(j) for j in extra_jars],
     ]

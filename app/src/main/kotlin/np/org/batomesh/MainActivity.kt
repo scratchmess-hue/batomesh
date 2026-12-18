@@ -32,12 +32,25 @@ private enum class BatoTab(val iconGlyph: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        val vm = ViewModelProvider(this)[MeshViewModel::class.java]
-        setContent {
-            BatoMeshTheme {
-                BatoMeshRootScreen(vm)
+        try {
+            enableEdgeToEdge()
+            val vm = ViewModelProvider(this)[MeshViewModel::class.java]
+            setContent {
+                BatoMeshTheme {
+                    BatoMeshRootScreen(vm)
+                }
             }
+        } catch (t: Throwable) {
+            val tv = android.widget.TextView(this).apply {
+                text = "BatoMesh Startup Error:\n\n${t.stackTraceToString()}"
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(android.graphics.Color.parseColor("#0F172A"))
+                setPadding(36, 64, 36, 64)
+                textSize = 12f
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            }
+            setContentView(android.widget.ScrollView(this).apply { addView(tv) })
         }
     }
 }
