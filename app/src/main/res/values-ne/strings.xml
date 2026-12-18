@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">बाटोमेश (BatoMesh)</string>
+    <string name="mesh_channel_name">बाटोमेश रिले सेवा</string>
+    <string name="mesh_channel_desc">इन्टरनेट बिना ब्लुटुथ र वाइफाइ डाइरेक्ट मेस रिले</string>
+    <string name="mesh_active_title">बाटोमेश सक्रिय छ</string>
+    <string name="tab_feed">सूचना</string>
+    <string name="tab_report">रिपोर्ट</string>
+    <string name="tab_radar">राडार</string>
+    <string name="tab_convoy">समूह</string>
+    <string name="tab_diag">निदान</string>
+    <string name="share_apk_offline">इन्टरनेट बिना APK पठाउनुहोस्</string>
+</resources>

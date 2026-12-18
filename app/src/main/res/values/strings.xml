@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BatoMesh</string>
+    <string name="mesh_channel_name">BatoMesh Relay Service</string>
+    <string name="mesh_channel_desc">Background delay-tolerant Bluetooth LE &amp; Wi-Fi Direct mesh relay</string>
+    <string name="mesh_active_title">BatoMesh Active</string>
+    <string name="tab_feed">Feed</string>
+    <string name="tab_report">Report</string>
+    <string name="tab_radar">Radar</string>
+    <string name="tab_convoy">Convoy</string>
+    <string name="tab_diag">Mesh</string>
+    <string name="share_apk_offline">Share BatoMesh APK Offline</string>
+</resources>

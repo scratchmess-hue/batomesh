@@ -1,0 +1,4 @@
+-keep class np.org.batomesh.protocol.** { *; }
+-keep class np.org.batomesh.crypto.** { *; }
+-keep class np.org.batomesh.data.** { *; }
+-dontwarn org.maplibre.**

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="exported_apks"
+        path="exports/" />
+    <files-path
+        name="mesh_files"
+        path="exports/" />
+</paths>
