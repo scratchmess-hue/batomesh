@@ -15,8 +15,11 @@ WORKSPACE = ROOT.parent
 TOOLCHAIN = WORKSPACE / ".android_toolchain"
 TC_KOTLIN = TOOLCHAIN / "kotlin"
 TC_DEPS = TOOLCHAIN / "omni_deps"
+EXTRA_DEPS = ROOT / ".extra_deps"
 AAPT2_BIN = "/data/data/com.vscodroid/pc/usr/bin/aapt2"
 BUILD_DIR = ROOT / ".local_build"
+VERSION_CODE = "2"
+VERSION_NAME = "1.0.1"
 
 
 def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
@@ -45,13 +48,10 @@ def generate_batomesh_icon(out_path: Path, size: int = 192) -> None:
 
             r, g, b, a = 15, 23, 42, 255  # Glacier Slate #0F172A
             dist = math.hypot(dx, dy)
-            # Signal Amber outer radar ring
             if abs(dist - size * 0.36) < size * 0.03:
                 r, g, b = 245, 158, 11  # #F59E0B
-            # Inner Clear Emerald mesh node
             if dist <= size * 0.12:
                 r, g, b = 16, 185, 129  # #10B981
-            # Mountain peak silhouette chevron
             if dy > -size * 0.18 and dy < size * 0.22 and abs(dx) < (dy + size * 0.20) * 0.85:
                 if abs(abs(dx) - (dy + size * 0.18) * 0.72) < size * 0.035:
                     r, g, b = 248, 250, 252
@@ -66,11 +66,94 @@ def generate_batomesh_icon(out_path: Path, size: int = 192) -> None:
     out_path.write_bytes(png)
 
 
+def _parse_cp_r_fields(data: bytes) -> list[tuple[str, str]]:
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        return []
+    pos = 8
+    cp_count = struct.unpack(">H", data[pos:pos + 2])[0]
+    pos += 2
+    cp: list[tuple | None] = [None] * cp_count
+    i = 1
+    while i < cp_count:
+        tag = data[pos]
+        pos += 1
+        if tag == 1:
+            ln = struct.unpack(">H", data[pos:pos + 2])[0]
+            pos += 2
+            cp[i] = ("Utf8", data[pos:pos + ln].decode("utf-8", "replace"))
+            pos += ln
+        elif tag in (3, 4):
+            pos += 4
+        elif tag in (5, 6):
+            pos += 8
+            i += 1
+        elif tag in (7, 8, 16, 19, 20):
+            idx = struct.unpack(">H", data[pos:pos + 2])[0]
+            pos += 2
+            cp[i] = (tag, idx)
+        elif tag in (9, 10, 11, 12, 17, 18):
+            a, b = struct.unpack(">HH", data[pos:pos + 4])
+            pos += 4
+            cp[i] = (tag, a, b)
+        elif tag == 15:
+            pos += 3
+        else:
+            break
+        i += 1
+    out: list[tuple[str, str]] = []
+    for item in cp:
+        if item and item[0] == 9:
+            cls_e = cp[item[1]]
+            nat_e = cp[item[2]]
+            if cls_e and nat_e and cls_e[0] == 7 and nat_e[0] == 12:
+                cls_utf = cp[cls_e[1]]
+                fld_utf = cp[nat_e[1]]
+                if cls_utf and fld_utf:
+                    cls_name = cls_utf[1]
+                    if "/R$" in cls_name:
+                        out.append((cls_name, fld_utf[1]))
+    return out
+
+
+def generate_androidx_r_classes(jars: list[Path], gen_dir: Path) -> None:
+    """Generate R.java for all androidx/compose R$* classes referenced by prebuilt AAR jars."""
+    by_pkg: dict[str, dict[str, set[str]]] = {}
+    for j in jars:
+        if not j.exists():
+            continue
+        with zipfile.ZipFile(j) as z:
+            for n in z.namelist():
+                if not n.endswith(".class"):
+                    continue
+                for cls, fld in _parse_cp_r_fields(z.read(n)):
+                    pkg_path, r_inner = cls.split("/R$", 1)
+                    pkg = pkg_path.replace("/", ".")
+                    by_pkg.setdefault(pkg, {}).setdefault(r_inner, set()).add(fld)
+
+    next_id = 0x7F0E0001
+    for pkg, kinds in by_pkg.items():
+        pkg_dir = gen_dir / pkg.replace(".", "/")
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        lines = [f"package {pkg};", "", "public final class R {"]
+        for kind, fields in sorted(kinds.items()):
+            lines.append(f"    public static final class {kind} {{")
+            for fld in sorted(fields):
+                if kind == "styleable" and "_" not in fld and fld[0].isupper():
+                    lines.append(f"        public static final int[] {fld} = new int[] {{ 0x01010000 }};")
+                elif kind == "styleable":
+                    lines.append(f"        public static final int {fld} = 0;")
+                else:
+                    lines.append(f"        public static final int {fld} = 0x{next_id:08x};")
+                    next_id += 1
+            lines.append("    }")
+        lines.append("}")
+        (pkg_dir / "R.java").write_text("\n".join(lines), encoding="utf-8")
+
+
 def run_aapt2(args: list[str]) -> None:
     res = subprocess.run(["pc-run", AAPT2_BIN, "--", *args], capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"aapt2 failed: {res.stdout}\n{res.stderr}")
-    # pc-run wraps output in JSON; check exitCode if present
     if '"exitCode": 0' not in res.stdout and '"exitCode":0' not in res.stdout:
         raise RuntimeError(f"aapt2 pc-run error:\n{res.stdout}\n{res.stderr}")
 
@@ -81,8 +164,21 @@ def run_unit_tests() -> None:
     test_dir.mkdir(parents=True, exist_ok=True)
     compiler_cp = ":".join(
         str(TC_KOTLIN / j)
-        for j in ("kotlin-compiler-embeddable.jar", "kotlin-stdlib.jar", "kotlin-reflect.jar", "kotlinx-coroutines-core.jar", "annotations.jar")
+        for j in (
+            "kotlin-compiler-embeddable.jar",
+            "kotlin-stdlib.jar",
+            "kotlin-reflect.jar",
+            "kotlinx-coroutines-core.jar",
+            "annotations.jar",
+        )
     )
+    pure_kotlin_files = [
+        str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/protocol").glob("*.kt")
+    ] + [
+        str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/crypto").glob("*.kt")
+    ] + [
+        str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/data/BikramSambat.kt")
+    ] if False else []
     pure_kotlin_files = [
         str(p) for p in (ROOT / "app/src/main/kotlin/np/org/batomesh/protocol").glob("*.kt")
     ] + [
@@ -128,7 +224,7 @@ def build_apk() -> Path:
     generate_batomesh_icon(ROOT / "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png", 192)
     run_unit_tests()
 
-    # 2. Compile & link resources with aapt2
+    # 2. Compile & link resources with aapt2 + generate androidx R.java
     print("[2/6] Compiling Android resources & Manifest with aapt2...", flush=True)
     res_flat = BUILD_DIR / "res.zip"
     gen_dir = BUILD_DIR / "gen"
@@ -142,11 +238,39 @@ def build_apk() -> Path:
         "--java", str(gen_dir),
         "--min-sdk-version", "26",
         "--target-sdk-version", "36",
-        "--version-code", "1",
-        "--version-name", "1.0.0",
+        "--version-code", VERSION_CODE,
+        "--version-name", VERSION_NAME,
         "-o", str(res_ap),
         str(res_flat),
     ])
+
+    required_dep_names = [
+        "activity-compose.jar",
+        "androidx-activity.jar",
+        "androidx-core.jar",
+        "androidx-fragment.jar",
+        "annotation.jar",
+        "compose-animation-core.jar",
+        "compose-animation.jar",
+        "compose-foundation-layout.jar",
+        "compose-foundation.jar",
+        "compose-material3.jar",
+        "compose-runtime-saveable.jar",
+        "compose-runtime.jar",
+        "compose-ui-geometry.jar",
+        "compose-ui-graphics.jar",
+        "compose-ui-text.jar",
+        "compose-ui-unit.jar",
+        "compose-ui.jar",
+        "lifecycle-common.jar",
+        "lifecycle-runtime.jar",
+        "lifecycle-viewmodel.jar",
+        "listenablefuture.jar",
+        "savedstate.jar",
+    ]
+    omni_jars = [TC_DEPS / n for n in required_dep_names if (TC_DEPS / n).exists()]
+    extra_jars = sorted(EXTRA_DEPS.glob("*.jar")) if EXTRA_DEPS.exists() else []
+    generate_androidx_r_classes(omni_jars + extra_jars, gen_dir)
 
     r_classes_dir = BUILD_DIR / "r_classes"
     r_classes_dir.mkdir()
@@ -175,6 +299,7 @@ def build_apk() -> Path:
         str(TC_KOTLIN / "kotlinx-coroutines-core.jar"),
         str(TC_KOTLIN / "annotations.jar"),
         *[str(j) for j in dep_jars],
+        *[str(j) for j in extra_jars],
     ]
     kt_sources = [str(p) for p in (ROOT / "app/src/main/kotlin").rglob("*.kt")]
     app_jar = BUILD_DIR / "batomesh-app.jar"
@@ -192,39 +317,16 @@ def build_apk() -> Path:
     )
 
     # 4. DEX with Google D8
-    print("[4/6] Running Google D8 on BatoMesh + Compose + Coroutines...", flush=True)
+    print("[4/6] Running Google D8 on BatoMesh + Compose + Coroutines + Extra AndroidX...", flush=True)
     dex_dir = BUILD_DIR / "dex"
     dex_dir.mkdir()
-    required_dep_names = [
-        "activity-compose.jar",
-        "androidx-activity.jar",
-        "androidx-core.jar",
-        "androidx-fragment.jar",
-        "annotation.jar",
-        "compose-animation-core.jar",
-        "compose-animation.jar",
-        "compose-foundation-layout.jar",
-        "compose-foundation.jar",
-        "compose-material3.jar",
-        "compose-runtime-saveable.jar",
-        "compose-runtime.jar",
-        "compose-ui-geometry.jar",
-        "compose-ui-graphics.jar",
-        "compose-ui-text.jar",
-        "compose-ui-unit.jar",
-        "compose-ui.jar",
-        "lifecycle-common.jar",
-        "lifecycle-runtime.jar",
-        "lifecycle-viewmodel.jar",
-        "listenablefuture.jar",
-        "savedstate.jar",
-    ]
     dex_inputs = [
         str(app_jar),
         str(r_jar),
         str(TC_KOTLIN / "kotlin-stdlib.jar"),
         str(TC_KOTLIN / "kotlinx-coroutines-core.jar"),
-        *[str(TC_DEPS / n) for n in required_dep_names if (TC_DEPS / n).exists()],
+        *[str(j) for j in omni_jars],
+        *[str(j) for j in extra_jars],
     ]
     subprocess.run(
         [
@@ -241,7 +343,7 @@ def build_apk() -> Path:
     assert dex_files, "D8 produced no DEX files!"
     print(f"      Generated {len(dex_files)} DEX file(s)", flush=True)
 
-    # 5. Merge resources.ap_ + DEX into 4-byte aligned unsigned APK
+    # 5. Merge resources.ap_ + DEX + META-INF/services into 4-byte aligned unsigned APK
     print("[5/6] Packaging 4-byte aligned unsigned APK...", flush=True)
     unsigned_apk = BUILD_DIR / "batomesh-unsigned.apk"
     entries: list[tuple[str, bytes, bool]] = []
@@ -252,6 +354,11 @@ def build_apk() -> Path:
             entries.append((info.filename, data, store))
     for df in dex_files:
         entries.append((df.name, df.read_bytes(), False))
+    for ej in extra_jars:
+        with zipfile.ZipFile(ej, "r") as zj:
+            for name in zj.namelist():
+                if name.startswith("META-INF/services/") and not name.endswith("/"):
+                    entries.append((name, zj.read(name), False))
 
     buf = bytearray()
     central = bytearray()
@@ -321,7 +428,7 @@ def build_apk() -> Path:
     shutil.copy2(debug_apk, release_apk)
     dl = Path("/sdcard/Download")
     if dl.is_dir():
-        shutil.copy2(debug_apk, dl / "BatoMesh-v1.0.0.apk")
+        shutil.copy2(debug_apk, dl / f"BatoMesh-v{VERSION_NAME}.apk")
     print(f"SUCCESS: {debug_apk} ({debug_apk.stat().st_size / 1024:.1f} KB)", flush=True)
     return debug_apk
 

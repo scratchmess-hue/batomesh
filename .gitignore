@@ -1,4 +1,5 @@
 .local_build/
+.extra_deps/
 .gradle/
 build/
 app/build/
