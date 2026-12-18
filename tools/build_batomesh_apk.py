@@ -18,8 +18,8 @@ TC_DEPS = TOOLCHAIN / "omni_deps"
 EXTRA_DEPS = ROOT / ".extra_deps"
 AAPT2_BIN = "/data/data/com.vscodroid/pc/usr/bin/aapt2"
 BUILD_DIR = ROOT / ".local_build"
-VERSION_CODE = "2"
-VERSION_NAME = "1.0.1"
+VERSION_CODE = "3"
+VERSION_NAME = "1.0.2"
 
 
 def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
@@ -115,8 +115,7 @@ def _parse_cp_r_fields(data: bytes) -> list[tuple[str, str]]:
     return out
 
 
-def generate_androidx_r_classes(jars: list[Path], gen_dir: Path) -> None:
-    """Generate R.java for all androidx/compose R$* classes referenced by prebuilt AAR jars."""
+def collect_androidx_r_refs(jars: list[Path]) -> dict[str, dict[str, set[str]]]:
     by_pkg: dict[str, dict[str, set[str]]] = {}
     for j in jars:
         if not j.exists():
@@ -129,16 +128,54 @@ def generate_androidx_r_classes(jars: list[Path], gen_dir: Path) -> None:
                     pkg_path, r_inner = cls.split("/R$", 1)
                     pkg = pkg_path.replace("/", ".")
                     by_pkg.setdefault(pkg, {}).setdefault(r_inner, set()).add(fld)
+    return by_pkg
 
+
+def write_androidx_res_xml(by_pkg: dict[str, dict[str, set[str]]], res_values_dir: Path) -> None:
+    """Emit real AndroidX/Compose resource entries into res/values/androidx_generated.xml for aapt2."""
+    all_ids: set[str] = set()
+    all_strings: set[str] = set()
+    all_styles: set[str] = set()
+    all_colors: set[str] = set()
+    all_integers: set[str] = set()
+    for kinds in by_pkg.values():
+        all_ids |= kinds.get("id", set())
+        all_strings |= kinds.get("string", set())
+        all_styles |= kinds.get("style", set())
+        all_colors |= kinds.get("color", set())
+        all_integers |= kinds.get("integer", set())
+
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', "<resources>"]
+    for name in sorted(all_ids):
+        lines.append(f'    <item type="id" name="{name}" />')
+    for name in sorted(all_strings):
+        label = name.replace("_", " ").title()
+        lines.append(f'    <string name="{name}">{label}</string>')
+    for name in sorted(all_styles):
+        lines.append(f'    <style name="{name}" parent="android:Theme.Material.NoActionBar" />')
+    for name in sorted(all_colors):
+        lines.append(f'    <color name="{name}">#FFFFFFFF</color>')
+    for name in sorted(all_integers):
+        lines.append(f'    <integer name="{name}">999</integer>')
+    lines.append("</resources>")
+    (res_values_dir / "androidx_generated.xml").write_text("\n".join(lines), encoding="utf-8")
+
+
+def generate_androidx_r_classes(by_pkg: dict[str, dict[str, set[str]]], gen_dir: Path) -> None:
+    """Generate R.java for all androidx/compose R$* classes aliasing real np.org.batomesh.R IDs."""
     next_id = 0x7F0E0001
     for pkg, kinds in by_pkg.items():
+        if pkg == "np.org.batomesh":
+            continue
         pkg_dir = gen_dir / pkg.replace(".", "/")
         pkg_dir.mkdir(parents=True, exist_ok=True)
         lines = [f"package {pkg};", "", "public final class R {"]
         for kind, fields in sorted(kinds.items()):
             lines.append(f"    public static final class {kind} {{")
             for fld in sorted(fields):
-                if kind == "styleable" and "_" not in fld and fld[0].isupper():
+                if kind in ("id", "string", "style", "color", "integer"):
+                    lines.append(f"        public static final int {fld} = np.org.batomesh.R.{kind}.{fld};")
+                elif kind == "styleable" and "_" not in fld and fld[0].isupper():
                     lines.append(f"        public static final int[] {fld} = new int[] {{ 0x01010000 }};")
                 elif kind == "styleable":
                     lines.append(f"        public static final int {fld} = 0;")
@@ -226,24 +263,6 @@ def build_apk() -> Path:
 
     # 2. Compile & link resources with aapt2 + generate androidx R.java
     print("[2/6] Compiling Android resources & Manifest with aapt2...", flush=True)
-    res_flat = BUILD_DIR / "res.zip"
-    gen_dir = BUILD_DIR / "gen"
-    gen_dir.mkdir(parents=True)
-    res_ap = BUILD_DIR / "resources.ap_"
-    run_aapt2(["compile", "--dir", str(ROOT / "app/src/main/res"), "-o", str(res_flat)])
-    run_aapt2([
-        "link",
-        "-I", str(TOOLCHAIN / "android-35.jar"),
-        "--manifest", str(ROOT / "app/src/main/AndroidManifest.xml"),
-        "--java", str(gen_dir),
-        "--min-sdk-version", "26",
-        "--target-sdk-version", "36",
-        "--version-code", VERSION_CODE,
-        "--version-name", VERSION_NAME,
-        "-o", str(res_ap),
-        str(res_flat),
-    ])
-
     required_dep_names = [
         "activity-compose.jar",
         "androidx-activity.jar",
@@ -270,7 +289,27 @@ def build_apk() -> Path:
     ]
     omni_jars = [TC_DEPS / n for n in required_dep_names if (TC_DEPS / n).exists()]
     extra_jars = sorted(EXTRA_DEPS.glob("*.jar")) if EXTRA_DEPS.exists() else []
-    generate_androidx_r_classes(omni_jars + extra_jars, gen_dir)
+    by_pkg = collect_androidx_r_refs(omni_jars + extra_jars)
+    write_androidx_res_xml(by_pkg, ROOT / "app/src/main/res/values")
+
+    res_flat = BUILD_DIR / "res.zip"
+    gen_dir = BUILD_DIR / "gen"
+    gen_dir.mkdir(parents=True)
+    res_ap = BUILD_DIR / "resources.ap_"
+    run_aapt2(["compile", "--dir", str(ROOT / "app/src/main/res"), "-o", str(res_flat)])
+    run_aapt2([
+        "link",
+        "-I", str(TOOLCHAIN / "android-35.jar"),
+        "--manifest", str(ROOT / "app/src/main/AndroidManifest.xml"),
+        "--java", str(gen_dir),
+        "--min-sdk-version", "26",
+        "--target-sdk-version", "36",
+        "--version-code", VERSION_CODE,
+        "--version-name", VERSION_NAME,
+        "-o", str(res_ap),
+        str(res_flat),
+    ])
+    generate_androidx_r_classes(by_pkg, gen_dir)
 
     r_classes_dir = BUILD_DIR / "r_classes"
     r_classes_dir.mkdir()
