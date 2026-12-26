@@ -79,36 +79,64 @@ class MainActivity : Activity(), SensorEventListener {
         renderCurrentTab()
     }
 
-    // Palette
-    private val cBg = Color.parseColor("#0F172A")
-    private val cSurface = Color.parseColor("#1E293B")
-    private val cCard = Color.parseColor("#263349")
+    // Sleek Obsidian Palette (v1.1.0)
+    private val cBg = Color.parseColor("#0B1120")
+    private val cSurface = Color.parseColor("#131C31")
+    private val cCard = Color.parseColor("#1B2742")
+    private val cBorder = Color.parseColor("#2A3B5C")
     private val cAmber = Color.parseColor("#F59E0B")
-    private val cCrimson = Color.parseColor("#DC2626")
+    private val cCrimson = Color.parseColor("#F43F5E")
     private val cEmerald = Color.parseColor("#10B981")
     private val cCyan = Color.parseColor("#38BDF8")
     private val cText = Color.parseColor("#F8FAFC")
     private val cMuted = Color.parseColor("#94A3B8")
 
+    private var startupFailed = false
+
+    private fun showStartupError(t: Throwable) {
+        startupFailed = true
+        val trace = "BatoMesh startup error:\n\n" + t.stackTraceToString()
+        runCatching { File(filesDir, "last_crash.txt").writeText(trace) }
+        val tv = TextView(this).apply {
+            text = trace
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(36, 80, 36, 64)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        setContentView(ScrollView(this).apply { addView(tv) })
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        app = application as BatoMeshApp
+        try {
+            app = application as BatoMeshApp
 
-        window.statusBarColor = cBg
-        window.navigationBarColor = cSurface
+            window.statusBarColor = cBg
+            window.navigationBarColor = cSurface
 
-        buildRootShell()
-        setContentView(rootLayout)
+            buildRootShell()
+            setContentView(rootLayout)
 
-        startSensorsAndLocation()
-        observeMeshState()
-        renderCurrentTab()
+            startSensorsAndLocation()
+            observeMeshState()
+            renderCurrentTab()
+        } catch (t: Throwable) {
+            showStartupError(t)
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        app.transportManager.checkRadioReadiness()
-        renderCurrentTab()
+        if (startupFailed) return
+        try {
+            app.transportManager.checkRadioReadiness()
+            renderCurrentTab()
+        } catch (t: Throwable) {
+            showStartupError(t)
+        }
     }
 
     override fun onDestroy() {
@@ -124,9 +152,12 @@ class MainActivity : Activity(), SensorEventListener {
                 app.repository.packets,
                 app.transportManager.bleTransport.peers,
                 app.transportManager.meshActive,
-                app.repository.relayedTodayCount
-            ) { _, _, _, _ -> Unit }.collect {
-                renderCurrentTab()
+                app.repository.relayedTodayCount,
+                app.transportManager.hotspotRelay.state
+            ) { _, _, _, _, _ -> Unit }.collect {
+                if (!startupFailed) {
+                    try { renderCurrentTab() } catch (t: Throwable) { showStartupError(t) }
+                }
             }
         }
     }
@@ -387,7 +418,74 @@ class MainActivity : Activity(), SensorEventListener {
             }
         )
         pulse.addView(modeRow)
+        val hsState = app.transportManager.hotspotRelay.state.value
+        val hsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        hsRow.addView(
+            makeSmallBtn(
+                if (hsState.running) "📶 Hotspot ON (${hsState.clientsServed})" else "📶 Start Hotspot Relay",
+                if (hsState.running) cEmerald else cSurface,
+                if (hsState.running) cBg else cCyan
+            ) {
+                if (hsState.running) app.transportManager.hotspotRelay.stop()
+                else app.transportManager.hotspotRelay.start(tryLocalHotspot = true)
+                renderCurrentTab()
+            }
+        )
+        pulse.addView(hsRow)
+        if (hsState.running) {
+            val info = buildString {
+                if (hsState.ssid.isNotBlank()) append("Wi-Fi: ${hsState.ssid}  Pass: ${hsState.passphrase}\n")
+                append("Portal & APK: ${hsState.serverUrl}")
+            }
+            pulse.addView(makeText(info, 11f, cCyan, mono = true))
+        }
         contentContainer.addView(pulse)
+
+        // Quick Broadcast Any Message Card
+        val bcastCard = makeCard(cSurface)
+        bcastCard.addView(makeText("📡 Quick Broadcast (Any Message)", 13f, cAmber, bold = true))
+        val bcastRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val bcastInput = EditText(this).apply {
+            hint = "Type any message to broadcast to mesh..."
+            setHintTextColor(cMuted)
+            setTextColor(cText)
+            textSize = 13f
+            background = roundedBg(cBg, 10)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dp(6), 0)
+            }
+        }
+        bcastRow.addView(bcastInput)
+        bcastRow.addView(makeSmallBtn("Broadcast", cAmber, cBg) {
+            val txt = bcastInput.text.toString().trim()
+            if (txt.isNotEmpty()) {
+                val pkt = BatoCrypto.createSignedPacket(
+                    identity = app.repository.identity.value,
+                    packetType = PacketType.CONVOY_CHAT,
+                    payloadObj = BatoPayload(
+                        hazardType = HazardType.CHAT_NOTE,
+                        roadStatus = RoadStatus.UNKNOWN,
+                        corridorId = myCorridor,
+                        note = txt.take(160),
+                        authorAlias = app.repository.identity.value.alias
+                    ),
+                    lat = userLat, lon = userLon, altitudeM = userAltM, ttlHours = 24
+                )
+                app.repository.ingestPacket(pkt, "LOCAL", incrementHopOnRelay = false)
+                app.transportManager.notifyInventoryChanged()
+                toast("Broadcasted to mesh!")
+                renderCurrentTab()
+            }
+        })
+        bcastCard.addView(bcastRow)
+        contentContainer.addView(bcastCard)
 
         // Filter Chips
         val filterScroll = HorizontalScrollView(this).apply { setPadding(0, dp(4), 0, dp(6)) }
@@ -743,8 +841,32 @@ class MainActivity : Activity(), SensorEventListener {
         top.addView(makeText(strings.convoyTitle, 18f, cText, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        top.addView(makeSmallBtn("★ Pair", cCyan, cBg) { showCompanionPairingDialog() })
         top.addView(makeSmallBtn("+ Convoy", cAmber, cBg) { showJoinConvoyDialog() })
         contentContainer.addView(top)
+
+        // Paired Companions Strip
+        val companions = app.repository.companions.value
+        if (companions.isNotEmpty()) {
+            contentContainer.addView(makeText("★ Paired Companions (${companions.size})", 12f, cCyan, bold = true))
+            val compScroll = HorizontalScrollView(this).apply { setPadding(0, dp(2), 0, dp(4)) }
+            val compRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            companions.forEach { c ->
+                compRow.addView(
+                    makeSmallBtn(
+                        "★ ${c.name}",
+                        if (selectedChannelIdHex == c.channelIdHex) cCyan else cSurface,
+                        if (selectedChannelIdHex == c.channelIdHex) cBg else cText
+                    ) {
+                        selectedChannelIdHex = c.channelIdHex
+                        selectedPassphrase = c.passphrase
+                        renderCurrentTab()
+                    }
+                )
+            }
+            compScroll.addView(compRow)
+            contentContainer.addView(compScroll)
+        }
 
         val chScroll = HorizontalScrollView(this).apply { setPadding(0, dp(6), 0, dp(6)) }
         val chRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -798,7 +920,7 @@ class MainActivity : Activity(), SensorEventListener {
                         hazardType = HazardType.CHAT_NOTE,
                         roadStatus = RoadStatus.UNKNOWN,
                         corridorId = myCorridor,
-                        note = txt.take(72),
+                        note = txt.take(160),
                         authorAlias = app.repository.identity.value.alias
                     ),
                     lat = userLat, lon = userLon, altitudeM = userAltM, ttlHours = 24,
@@ -823,6 +945,53 @@ class MainActivity : Activity(), SensorEventListener {
             card.addView(makeText(BikramSambat.formatDualTimestamp(sp.packet.timestampUtc, isNepali), 11f, cMuted))
             contentContainer.addView(card)
         }
+    }
+
+    private fun showCompanionPairingDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        val groupEt = EditText(this).apply { hint = "Companion / Group Name (e.g. Family)" }
+        val passEt = EditText(this).apply { hint = "Secret Passphrase (for new invite)" }
+        val codeEt = EditText(this).apply { hint = "OR paste BATOPAIR1|... code to join" }
+        box.addView(groupEt)
+        box.addView(passEt)
+        box.addView(codeEt)
+        AlertDialog.Builder(this)
+            .setTitle("Pair Companion (Online / Offline)")
+            .setView(box)
+            .setPositiveButton("Pair / Share") { _, _ ->
+                val pasted = codeEt.text.toString().trim()
+                if (pasted.startsWith("BATOPAIR1|")) {
+                    val paired = app.repository.pairWithCompanionCode(pasted)
+                    if (paired != null) {
+                        selectedChannelIdHex = paired.channelIdHex
+                        selectedPassphrase = paired.passphrase
+                        toast("Paired with ${paired.name}!")
+                        renderCurrentTab()
+                    } else {
+                        toast("Invalid pairing code")
+                    }
+                } else {
+                    val g = groupEt.text.toString().trim().ifBlank { "Companion" }
+                    val p = passEt.text.toString().trim().ifBlank {
+                        "BM-" + (100000..999999).random()
+                    }
+                    val invite = app.repository.generateCompanionInviteCode(g, p)
+                    val chId = BatoCrypto.deriveChannelId(p).joinToString("") { "%02x".format(it) }
+                    selectedChannelIdHex = chId
+                    selectedPassphrase = p
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "Pair with me on BatoMesh:\n$invite")
+                    }
+                    runCatching { startActivity(Intent.createChooser(share, "Share Companion Pairing Code")) }
+                    renderCurrentTab()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showJoinConvoyDialog() {
@@ -858,6 +1027,29 @@ class MainActivity : Activity(), SensorEventListener {
         val peers = app.transportManager.bleTransport.peers.value
 
         contentContainer.addView(makeText(strings.diagTitle, 18f, cText, bold = true))
+
+        val hsState = app.transportManager.hotspotRelay.state.value
+        val hsCard = makeCard(cCard)
+        hsCard.addView(makeText("📶 Wi-Fi Hotspot Relay (Xender-Style)", 15f, cText, bold = true))
+        hsCard.addView(makeText("Status: ${hsState.statusNote} • Clients served: ${hsState.clientsServed}", 12f, cMuted))
+        if (hsState.running) {
+            if (hsState.ssid.isNotBlank()) {
+                hsCard.addView(makeText("SSID: ${hsState.ssid}  |  Pass: ${hsState.passphrase}", 12f, cAmber, mono = true))
+            }
+            hsCard.addView(makeText("Open on any phone: ${hsState.serverUrl}", 12f, cCyan, mono = true))
+        }
+        hsCard.addView(
+            makeBtn(
+                if (hsState.running) "Stop Hotspot Relay" else "Start Local Hotspot + APK Portal",
+                if (hsState.running) cCrimson else cCyan,
+                if (hsState.running) Color.WHITE else cBg
+            ) {
+                if (hsState.running) app.transportManager.hotspotRelay.stop()
+                else app.transportManager.hotspotRelay.start(tryLocalHotspot = true)
+                renderCurrentTab()
+            }
+        )
+        contentContainer.addView(hsCard)
 
         val shareCard = makeCard(cCard)
         shareCard.addView(makeBtn(strings.shareApkOffline, cEmerald, cBg) {
@@ -938,7 +1130,7 @@ class MainActivity : Activity(), SensorEventListener {
         runCatching {
             val sourceApk = File(applicationInfo.sourceDir)
             val exportDir = File(cacheDir, "exports").apply { mkdirs() }
-            val exportApk = File(exportDir, "BatoMesh-v1.0.5.apk")
+            val exportApk = File(exportDir, "BatoMesh-v1.1.0.apk")
             sourceApk.copyTo(exportApk, overwrite = true)
             val uri = FileProvider.getUriForFile(this, "np.org.batomesh.fileprovider", exportApk)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -956,12 +1148,16 @@ class MainActivity : Activity(), SensorEventListener {
     // --- UI Helpers ---
     private fun makeCard(bgColor: Int): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedBg(bgColor, 12)
-        setPadding(dp(12), dp(12), dp(12), dp(12))
+        background = GradientDrawable().apply {
+            setColor(bgColor)
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(1), cBorder)
+        }
+        setPadding(dp(14), dp(12), dp(14), dp(12))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, dp(4), 0, dp(6)) }
+        ).apply { setMargins(0, dp(5), 0, dp(7)) }
     }
 
     private fun makeText(

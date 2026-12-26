@@ -9,12 +9,9 @@ import java.io.File
 import kotlin.system.exitProcess
 
 class BatoMeshApp : Application() {
-    lateinit var database: BatoDatabase
-        private set
-    lateinit var repository: PacketRepository
-        private set
-    lateinit var transportManager: MeshTransportManager
-        private set
+    val database: BatoDatabase by lazy { BatoDatabase(this) }
+    val repository: PacketRepository by lazy { PacketRepository(database) }
+    val transportManager: MeshTransportManager by lazy { MeshTransportManager(this, repository) }
 
     override fun onCreate() {
         super.onCreate()
@@ -32,8 +29,30 @@ class BatoMeshApp : Application() {
             }
             exitProcess(1)
         }
-        database = BatoDatabase(this)
-        repository = PacketRepository(database)
-        transportManager = MeshTransportManager(this, repository)
+        installHangWatchdog()
+    }
+
+    /** Dumps the main-thread stack into CrashActivity if the UI thread stalls >5s (ANR diagnostics). */
+    private fun installHangWatchdog() {
+        val mainLooper = android.os.Looper.getMainLooper()
+        val handler = android.os.Handler(mainLooper)
+        val beat = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val reported = java.util.concurrent.atomic.AtomicBoolean(false)
+        Thread({
+            while (true) {
+                handler.post { beat.set(System.currentTimeMillis()) }
+                try { Thread.sleep(2500) } catch (_: InterruptedException) { return@Thread }
+                if (System.currentTimeMillis() - beat.get() > 5000 && reported.compareAndSet(false, true)) {
+                    val trace = "MAIN THREAD HANG:\n" + mainLooper.thread.stackTrace.joinToString("\n") { "  at $it" }
+                    runCatching { File(filesDir, "last_hang.txt").writeText(trace) }
+                    runCatching {
+                        startActivity(Intent(this, CrashActivity::class.java).apply {
+                            putExtra("trace", trace)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    }
+                }
+            }
+        }, "bato-hang-watchdog").apply { isDaemon = true }.start()
     }
 }

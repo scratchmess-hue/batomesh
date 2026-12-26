@@ -56,10 +56,33 @@ class BatoDatabase(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS companions (
+                peer_id_hex TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                channel_id_hex TEXT NOT NULL,
+                passphrase TEXT NOT NULL,
+                paired_at_utc INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future migrations
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS companions (
+                    peer_id_hex TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    channel_id_hex TEXT NOT NULL,
+                    passphrase TEXT NOT NULL,
+                    paired_at_utc INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
     }
 
     fun upsertPacket(packet: BatoPacket, receivedVia: String): Boolean {
@@ -160,11 +183,51 @@ class BatoDatabase(context: Context) : SQLiteOpenHelper(
         return list
     }
 
+    fun saveCompanion(peerIdHex: String, name: String, channelIdHex: String, passphrase: String) {
+        val cv = ContentValues().apply {
+            put("peer_id_hex", peerIdHex)
+            put("name", name)
+            put("channel_id_hex", channelIdHex)
+            put("passphrase", passphrase)
+            put("paired_at_utc", System.currentTimeMillis() / 1000L)
+        }
+        writableDatabase.insertWithOnConflict("companions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun loadCompanions(): List<PairedCompanion> {
+        val list = mutableListOf<PairedCompanion>()
+        readableDatabase.rawQuery(
+            "SELECT peer_id_hex, name, channel_id_hex, passphrase, paired_at_utc FROM companions ORDER BY paired_at_utc DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    PairedCompanion(
+                        peerIdHex = c.getString(0),
+                        name = c.getString(1),
+                        channelIdHex = c.getString(2),
+                        passphrase = c.getString(3),
+                        pairedAtUtc = c.getLong(4)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
     companion object {
         private const val DB_NAME = "batomesh.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }
+
+data class PairedCompanion(
+    val peerIdHex: String,
+    val name: String,
+    val channelIdHex: String,
+    val passphrase: String,
+    val pairedAtUtc: Long
+)
 
 data class StoredPacket(
     val packet: BatoPacket,

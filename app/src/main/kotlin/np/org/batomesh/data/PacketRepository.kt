@@ -33,6 +33,9 @@ class PacketRepository(private val db: BatoDatabase) {
     private val _convoyChannels = MutableStateFlow<List<ConvoyChannel>>(emptyList())
     val convoyChannels: StateFlow<List<ConvoyChannel>> = _convoyChannels.asStateFlow()
 
+    private val _companions = MutableStateFlow<List<PairedCompanion>>(emptyList())
+    val companions: StateFlow<List<PairedCompanion>> = _companions.asStateFlow()
+
     private val _relayedTodayCount = MutableStateFlow(0)
     val relayedTodayCount: StateFlow<Int> = _relayedTodayCount.asStateFlow()
 
@@ -79,10 +82,36 @@ class PacketRepository(private val db: BatoDatabase) {
         return ConvoyChannel(chIdHex, name, passphrase)
     }
 
+    fun generateCompanionInviteCode(groupName: String, passphrase: String): String {
+        val id = _identity.value
+        val safeName = groupName.trim().replace("|", "-").ifBlank { id.alias }
+        val safePass = passphrase.trim().replace("|", "-")
+        addConvoyChannel(safeName, safePass)
+        val chIdHex = BatoCrypto.deriveChannelId(safePass).joinToString("") { "%02x".format(it) }
+        db.saveCompanion(id.shortIdHex, "$safeName (Host)", chIdHex, safePass)
+        _companions.value = db.loadCompanions()
+        return "BATOPAIR1|$safeName|${id.shortIdHex}|$safePass"
+    }
+
+    fun pairWithCompanionCode(code: String): PairedCompanion? {
+        val parts = code.trim().split("|")
+        if (parts.size < 4 || parts[0] != "BATOPAIR1") return null
+        val name = parts[1].trim().ifBlank { "Companion" }
+        val peerId = parts[2].trim().ifBlank { "peer" }
+        val pass = parts.subList(3, parts.size).joinToString("|").trim()
+        if (pass.isEmpty()) return null
+        val ch = addConvoyChannel(name, pass)
+        db.saveCompanion(peerId, name, ch.channelIdHex, pass)
+        val updated = db.loadCompanions()
+        _companions.value = updated
+        return updated.firstOrNull { it.peerIdHex == peerId }
+    }
+
     fun refreshFromDb() {
         db.purgeExpired()
         _packets.value = db.loadAllValidPackets()
         _convoyChannels.value = db.loadConvoyChannels()
+        _companions.value = db.loadCompanions()
     }
 
     fun ingestWireBytes(wireBytes: ByteArray, receivedVia: String, incrementHopOnRelay: Boolean = true): IngestResult {

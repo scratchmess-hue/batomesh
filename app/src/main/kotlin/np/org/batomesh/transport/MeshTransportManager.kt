@@ -38,6 +38,7 @@ class MeshTransportManager(
 ) {
     val bleTransport = BleMeshTransport(context, repository)
     val wifiDirectTransport = WifiDirectTransport(context, repository)
+    val hotspotRelay = HotspotRelayServer(context, repository)
 
     private val _scanMode = MutableStateFlow(BleScanMode.HIGHWAY_FAST_PASS)
     val scanMode: StateFlow<BleScanMode> = _scanMode.asStateFlow()
@@ -45,10 +46,13 @@ class MeshTransportManager(
     private val _meshActive = MutableStateFlow(false)
     val meshActive: StateFlow<Boolean> = _meshActive.asStateFlow()
 
-    private val _radioReadiness = MutableStateFlow(checkRadioReadiness())
+    private val _radioReadiness = MutableStateFlow(computeRadioReadiness())
     val radioReadiness: StateFlow<RadioReadiness> = _radioReadiness.asStateFlow()
 
-    fun checkRadioReadiness(): RadioReadiness {
+    fun checkRadioReadiness(): RadioReadiness =
+        computeRadioReadiness().also { _radioReadiness.value = it }
+
+    private fun computeRadioReadiness(): RadioReadiness {
         val btMgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val btOn = btMgr?.adapter?.isEnabled == true
 
@@ -76,7 +80,7 @@ class MeshTransportManager(
             wifiEnabled = wifiOn,
             permissionsGranted = permsOk,
             batteryUnrestricted = batOk
-        ).also { _radioReadiness.value = it }
+        )
     }
 
     fun startMesh() {
@@ -89,6 +93,7 @@ class MeshTransportManager(
         _meshActive.value = false
         bleTransport.stop()
         wifiDirectTransport.stop()
+        hotspotRelay.stop()
     }
 
     fun setScanMode(mode: BleScanMode) {
